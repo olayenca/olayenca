@@ -1,0 +1,90 @@
+# Builds the README stats cards as SVGs in this repo, so the profile
+# doesn't depend on shared public card servers staying online.
+name: Update README cards
+
+on:
+  schedule:
+    - cron: "0 3 * * *" # daily, 03:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/readme-cards.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: readme-cards
+  cancel-in-progress: false
+
+env:
+  CARD_COLORS: bg_color=1a0a2e&title_color=FF69B4&text_color=ffffff&border_color=FF69B4
+  # Pinned so an upstream change can't silently alter the graph
+  ACTIVITY_GRAPH_SHA: ac2deae3056472010f5bf38906287edaa84b97d5
+
+jobs:
+  cards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Stats card
+        uses: stats-organization/github-readme-stats-action@v2
+        with:
+          card: stats
+          options: username=${{ github.repository_owner }}&show_icons=true&theme=radical&icon_color=FFD700&rank_icon=github&${{ env.CARD_COLORS }}
+          path: profile/stats.svg
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fail_on_error: true
+
+      - name: Top languages card
+        uses: stats-organization/github-readme-stats-action@v2
+        with:
+          card: top-langs
+          options: username=${{ github.repository_owner }}&layout=compact&theme=radical&${{ env.CARD_COLORS }}
+          path: profile/top-langs.svg
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fail_on_error: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Activity graph
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PORT: 5100
+          USERNAME: ${{ github.repository_owner }}
+        run: |
+          git clone -q https://github.com/Ashutosh00710/github-readme-activity-graph "$RUNNER_TEMP/graph"
+          cd "$RUNNER_TEMP/graph"
+          git checkout -q "$ACTIVITY_GRAPH_SHA"
+          npm ci --no-audit --no-fund
+          npm run build
+          node dist/main.js &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://localhost:$PORT/" > /dev/null
+
+          # The server answers errors with a 200 error card, so check the data first
+          # rather than committing a "Something unexpected happened" image.
+          curl -fsS "http://localhost:$PORT/data?username=$USERNAME" | jq -e 'type == "object"' > /dev/null
+
+          mkdir -p "$GITHUB_WORKSPACE/profile"
+          title='%F0%9F%8E%B5%20Jigglypuff%27s%20Contribution%20Song%20%F0%9F%8E%B5'
+          curl -fsS -o "$GITHUB_WORKSPACE/profile/activity-graph.svg" \
+            "http://localhost:$PORT/graph?username=$USERNAME&bg_color=1a0a2e&color=FFD700&line=FF69B4&point=FFD700&area_color=FF1493&area=true&hide_border=false&title_color=FFD700&custom_title=$title"
+
+      - name: Upload cards for review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: readme-cards
+          path: profile/*.svg
+
+      - name: Commit cards
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add profile/*.svg
+          git commit -m "Update README cards" || exit 0
+          git push
